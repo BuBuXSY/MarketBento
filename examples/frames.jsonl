@@ -1,0 +1,4 @@
+{"arg": {"channel": "tickers", "instId": "BTC-USDT-SWAP"}, "data": [{"instId": "BTC-USDT-SWAP", "ts": "1735842480000", "last": "100", "open24h": "101", "bidPx": "100", "askPx": "100", "vol24h": "123"}]}
+{"arg": {"channel": "tickers", "instId": "BTC-USDT-SWAP"}, "data": [{"instId": "BTC-USDT-SWAP", "ts": "1735842540000", "last": "98", "open24h": "101", "bidPx": "98", "askPx": "98", "vol24h": "123"}]}
+{"arg": {"channel": "tickers", "instId": "BTC-USDT-SWAP"}, "data": [{"instId": "BTC-USDT-SWAP", "ts": "1735842540000", "last": "90", "open24h": "101", "bidPx": "90", "askPx": "90", "vol24h": "123"}]}
+{"arg": {"channel": "tickers", "instId": "BTC-USDT-SWAP"}, "data": [{"instId": "BTC-USDT-SWAP", "ts": "1735842660000", "last": "95", "open24h": "101", "bidPx": "95", "askPx": "95", "vol24h": "123"}]}
