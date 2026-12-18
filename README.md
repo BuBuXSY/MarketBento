@@ -31,3 +31,29 @@ python -m unittest -v
 - `--tickers` 下，`type=ticker` 行包含 `schema_version=1, source=OKX, inst_id, ts_ms, last, open24h, volume_contracts_24h`。这是滚动 24 小时合约张数，不是短时量能、主动买卖、净流入或报价金额。
 - 只用合约最后成交价；不判断洗盘、承接、新闻原因，不应直接用于下单。市况平静时可能没有 tick，缺口不表示零成交。
 - Keep your actual allowlist/market logs local if they reveal trading interests.
+
+## 🔔 可选告警转发 / Opt-in webhook relay
+
+默认不推送。先完整回放确认输出，不发网络请求：
+
+```sh
+python marketbento.py --replay examples/frames.jsonl --window-min 1 | python alertbento.py --dry-run
+```
+
+仅在你配置好自己的接收服务后，把 HTTPS URL 放入环境变量
+`MARKETBENTO_WEBHOOK_URL`，可选 Bearer 令牌放入 `MARKETBENTO_WEBHOOK_TOKEN`。
+不要把令牌、接收地址或数据库提交到仓库。使用私有本地目录存数据库：
+
+```sh
+python marketbento.py --live --rest | python alertbento.py --forward --db alerts.sqlite3
+python alertbento.py --drain --db alerts.sqlite3
+```
+
+- 只转发实时 OKX 异动，不转发回放、报价行或过期告警。10 分钟后不再重试旧信号。
+- SQLite 保存未获确认的事件。重复事件不自动重发；短暂失败后用 `--drain` 补送。
+  接收端应按 `Idempotency-Key` 去重：对方可能已处理，但确认包未返回。每个接收地址用独立数据库。
+- 接收端返回 HTTP 2xx 才记为已接收。记录请求耗时和事件到确认的耗时；后者受时钟偏差影响，
+  **不是 iPhone 到达时间或系统闹钟**。此工具不会安装任何手机通知或改动现有提醒。
+- HTTPS 强制验证、不跟随跳转、不继承环境代理；`--local-test` 只允许无令牌的回环 HTTP。
+- Forwarding is explicitly opt-in. The JSON POST uses a stable Idempotency-Key; a 2xx measures
+  receiver acknowledgement only, not device delivery. Run drain for retries; treat old signals as expired.
