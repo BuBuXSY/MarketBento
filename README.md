@@ -58,7 +58,7 @@ python marketbento.py --live --rest --window-min 5 --min-pct 1.5 --confirm-sec 1
 python marketbento.py --replay examples/frames.jsonl --window-min 1 | python alertbento.py --dry-run
 ```
 
-预期收到一条 `status: dry_run`。只有明确使用 `--forward` 才会向已配置的 URL 转发。把自己的 HTTPS 接收地址放在环境变量 `MARKETBENTO_WEBHOOK_URL`，可选 Bearer 令牌放在 `MARKETBENTO_WEBHOOK_TOKEN`。使用私有目录和独立的 SQLite outbox；不要提交接收地址、令牌、真实 TradFi 底表或 outbox 数据。
+预期收到一条 `status: dry_run`。`--forward` 会转发新的实时异动；`--drain` 也会向同一地址重发队列中未过期的告警。只有 `--dry-run` 不会发出请求，也不会写数据库。把自己的 HTTPS 接收地址放在环境变量 `MARKETBENTO_WEBHOOK_URL`，可选 Bearer 令牌放在 `MARKETBENTO_WEBHOOK_TOKEN`。使用私有目录和独立的 SQLite outbox；不要提交接收地址、令牌、真实 TradFi 底表或 outbox 数据。
 
 ```sh
 python marketbento.py --live --rest | python alertbento.py --forward --db alerts.sqlite3
