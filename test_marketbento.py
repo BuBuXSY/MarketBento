@@ -66,3 +66,13 @@ class TestCLI(unittest.TestCase):
     def test_confirmation_cannot_bridge_thirty_second_snapshot_gap(self):
         alerts = self.replay_confirm([(19000, 100), (60000, 97), (95000, 97)])
         self.assertEqual(alerts, [])
+
+
+    def test_long_confirmation_remains_possible_across_dense_minute_boundaries(self):
+        series = [(i * 1000, f"{100 + i * 0.04:.2f}") for i in range(240)]
+        for seconds in (30, 120):
+            with self.subTest(seconds=seconds):
+                alerts = self.replay_confirm(series, seconds)
+                self.assertTrue(alerts)
+                self.assertGreaterEqual(alerts[0]["confirmed_for_ms"], seconds * 1000)
+                self.assertLessEqual(abs(alerts[0]["window_ms"] - 60000), 5000)

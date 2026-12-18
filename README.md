@@ -28,7 +28,7 @@ python -m unittest -v
 
 - Uses [OKX public WebSocket tickers](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-tickers-channel), without credentials or trading endpoints. 香港/美国等地区端点和产品可用性可能不同；当前固定全球公共端点，不绕过地区限制。若当前网络无法建立 WebSocket，可显式选 `--live --rest`，每 5 秒使用 [官方公共 REST ticker 快照](https://www.okx.com/docs-v5/en/#order-book-trading-market-data-get-tickers)，不需要安装 WebSocket 依赖。轮询可能漏掉两次请求间的异动。
 - 默认输出 `price_alert` JSONL 到标准输出。按合约丢弃重复/逆序事件时间戳；盘口过滤后取每分钟最新快照，只比较连续有样本且实际间隔距目标不超过 20 秒的窗；断线重置窗口，不跨缺口拼接。
-- 可选确认模式遇到跌回阈值内、转向、盘口过滤、缺分钟或断线会重置；两次合格快照相隔 >30 秒也会重置。记录 `confirmed_for_ms`；它验证的是快照持续性，不是连续成交或低流动性的保证。
+- 可选确认模式遇到跌回阈值内、转向、盘口过滤、缺分钟或断线会重置；两次合格快照相隔 >30 秒也会重置。确认模式基线优先找目标时间前后最近的合格快照，避免密集报价在分钟交界处重置。记录 `confirmed_for_ms`；它验证的是快照持续性，不是连续成交或低流动性的保证。
 - `event_to_emit_ms` 近似交易所 ticker 时间到本进程处理时钟的差值（回放为 null）。它包含时钟误差，**不是**推送到手机的时延。本项目不会发邮件、Webhook、通知或闹钟。
 - `--tickers` 下，`type=ticker` 行包含 `schema_version=1, source=OKX, inst_id, ts_ms, last, open24h, volume_contracts_24h`。这是滚动 24 小时合约张数，不是短时量能、主动买卖、净流入或报价金额。
 - 只用合约最后成交价；不判断洗盘、承接、新闻原因，不应直接用于下单。市况平静时可能没有 tick，缺口不表示零成交。

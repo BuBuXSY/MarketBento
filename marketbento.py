@@ -7,12 +7,14 @@ import sys
 import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+from collections import deque
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 CRYPTO = {s + "-USDT-SWAP" for s in ("BTC", "ETH", "HYPE", "SOL", "ZEC")}
 URL = "wss://ws.okx.com:8443/ws/v5/public"
 CONFIRM_MAX_GAP_MS = 30_000
+CONFIRM_BASELINE_SAMPLE_MS = 5_000
 REST_URL = "https://www.okx.com/api/v5/market/tickers?instType=SWAP"
 
 
@@ -77,11 +79,13 @@ class Watcher:
         self.alerted = {}
         self.confirm_ms = confirm_sec * 1000
         self.pending = {}
+        self.confirm_history = {}
 
     def reset(self):
         self.bins.clear()
         self.last.clear()
         self.pending.clear()
+        self.confirm_history.clear()
 
     def process(self, ticker, emitted_ms, replay):
         s = ticker.inst_id
@@ -108,10 +112,30 @@ class Watcher:
         for m in list(bins):
             if m < minute - self.window:
                 del bins[m]
+        if self.confirm_ms:
+            # Keep one eligible sample per five seconds. Use the closest sample
+            # on either side of the target, not the prior minute's final tick.
+            # A close-only sample gives dense feeds a timing hole near each minute
+            # boundary and prevents longer confirmations from completing.
+            history = self.confirm_history.setdefault(s, deque())
+            if history and history[-1].ts_ms // CONFIRM_BASELINE_SAMPLE_MS == ticker.ts_ms // CONFIRM_BASELINE_SAMPLE_MS:
+                history[-1] = ticker
+            else:
+                history.append(ticker)
+            cutoff = ticker.ts_ms - self.window * 60_000
+            while len(history) > 1 and history[1].ts_ms <= cutoff:
+                history.popleft()
         missing = [m for m in range(minute - self.window, minute + 1) if m not in bins]
         if missing:
             return reject()
         base = bins[minute - self.window]
+        if self.confirm_ms:
+            # Keep the prior-minute baseline when the oldest sample is the new
+            # tick. On ties prefer the older recorded point.
+            candidates = [t for t in (history[0], history[1] if len(history) > 1 else ticker)
+                          if t.ts_ms < ticker.ts_ms]
+            if candidates:
+                base = min(candidates, key=lambda t: (abs(t.ts_ms - cutoff), t.ts_ms))
         elapsed = ticker.ts_ms - base.ts_ms
         # Keep actual elapsed time within +/- 20 seconds of the nominal window.
         if abs(elapsed - self.window * 60000) > 20000:
