@@ -14,7 +14,10 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 MAX_LINE = 16384
 ALERT_TTL_MS = 600_000
+# Allow a crashed sender's claim to be reclaimed well before the alert expires.
+SEND_LEASE_MS = 30_000
 SYMBOL = re.compile(r"[A-Z0-9]{1,24}-USDT-SWAP")
+ALERT_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
 
 def now_ms():
@@ -40,10 +43,10 @@ def alert(row):
     values = {}
     for field in ("last", "baseline_last", "change_pct"):
         value = row.get(field)
-        if not isinstance(value, str) or len(value) > 40 or not re.fullmatch(r"-?\d+(?:\.\d+)?", value):
+        if not isinstance(value, str) or len(value) > 40 or not ALERT_NUMBER.fullmatch(value):
             raise ValueError("invalid alert number")
         number = Decimal(value)
-        if (field != "change_pct" and number <= 0) or (field == "change_pct" and number <= -100):
+        if not number.is_finite() or number <= (-100 if field == "change_pct" else 0):
             raise ValueError("invalid alert range")
         values[field] = value
     emit = row.get("event_to_emit_ms")
@@ -92,35 +95,71 @@ def post(endpoint, token, key, body):
     return status, (time.monotonic_ns() - started) // 1_000_000
 
 
-def send(db, key, endpoint, token):
-    # Hold a write lock for one bounded request, preventing concurrent local sends.
-    db.execute("BEGIN IMMEDIATE")
-    try:
-        row = db.execute("SELECT ts, body, state, queued FROM alerts WHERE id=?", (key,)).fetchone()
-        if row is None or row[2] != "pending":
-            db.commit()
-            return True
-        ts, body, _, queued = row
-        if now_ms() - ts > ALERT_TTL_MS:
+def claim(db, key, new_alert):
+    """Return the delivery data, a skip status, or None for an already completed row."""
+    # Enqueue and claim atomically, but release the SQLite writer before HTTP.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        now = now_ms()
+        if new_alert is not None:
+            inserted = db.execute("INSERT OR IGNORE INTO alerts VALUES (?,?,?,'pending',?)",
+                                  (key, new_alert["ts_ms"], json.dumps(new_alert), now))
+            if not inserted.rowcount:
+                return "duplicate"
+        row = db.execute("SELECT ts, body, queued, lease_until FROM alerts LEFT JOIN senders USING (id) "
+                         "WHERE id=? AND state='pending'", (key,)).fetchone()
+        if row is None:
+            return None
+        ts, body, queued, lease_until = row
+        if lease_until is not None and lease_until > now:
+            return "in_flight"
+        if now - ts > ALERT_TTL_MS:
             db.execute("UPDATE alerts SET state='expired' WHERE id=?", (key,))
-            db.commit()
-            report(alert_id=key, status="expired")
-            return True
-        status, request_ms = post(endpoint, token, key, body)
-        ack = now_ms()
-        accepted = status is not None and 200 <= status < 300
-        if accepted:
+            db.execute("DELETE FROM senders WHERE id=?", (key,))
+            return "expired"
+        lease_until = now + SEND_LEASE_MS
+        db.execute("INSERT OR REPLACE INTO senders VALUES (?,?)", (key, lease_until))
+        return ts, body, queued, lease_until
+
+
+def send(db, key, endpoint, token, new_alert=None):
+    item = claim(db, key, new_alert)
+    if item is None:
+        return True
+    if isinstance(item, str):
+        report(alert_id=key, status=item)
+        return item != "in_flight"
+
+    ts, body, queued, lease_until = item
+    status, request_ms = post(endpoint, token, key, body)
+    ack = now_ms()
+    accepted = status is not None and 200 <= status < 300
+    with db:
+        # A late response must not release a newer sender's lease.
+        released = db.execute("DELETE FROM senders WHERE id=? AND lease_until=?", (key, lease_until))
+        if released.rowcount and accepted:
             db.execute("UPDATE alerts SET state='accepted' WHERE id=?", (key,))
-        db.commit()
-        report(alert_id=key, status="receiver_accepted" if accepted else "retry_pending",
-               http_status=status, request_ms=request_ms,
-               queue_to_ack_ms=ack - queued if accepted and ack >= queued else None,
-               event_to_ack_ms=ack - ts if accepted and ack >= ts else None,
-               device_delivery_verified=False)
-        return accepted
-    except BaseException:
-        db.rollback()
-        raise
+    if not released.rowcount:
+        report(alert_id=key, status="lease_lost", http_status=status, request_ms=request_ms)
+        return False
+    report(alert_id=key, status="receiver_accepted" if accepted else "retry_pending",
+           http_status=status, request_ms=request_ms,
+           queue_to_ack_ms=ack - queued if accepted and ack >= queued else None,
+           event_to_ack_ms=ack - ts if accepted and ack >= ts else None,
+           device_delivery_verified=False)
+    return accepted
+
+
+def drain(db, endpoint, token):
+    while True:
+        # Retry available items first. Report an unfinished drain if only active senders remain.
+        pending = db.execute("SELECT id FROM alerts LEFT JOIN senders USING (id) WHERE state='pending' "
+                             "ORDER BY COALESCE(lease_until > ?, 0), ts, id LIMIT 100", (now_ms(),)).fetchall()
+        if not pending:
+            return 0
+        for (key,) in pending:
+            if not send(db, key, endpoint, token):
+                return 1
 
 
 def main(argv=None):
@@ -143,23 +182,19 @@ def main(argv=None):
                 db = sqlite3.connect(args.db, timeout=12)
                 db.execute("CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, ts INTEGER, "
                            "body TEXT, state TEXT, queued INTEGER)")
+                db.execute("CREATE TABLE IF NOT EXISTS senders (id TEXT PRIMARY KEY, lease_until INTEGER NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS sink (id INTEGER PRIMARY KEY, digest TEXT)")
                 digest = hashlib.sha256(endpoint.encode()).hexdigest()
                 db.execute("INSERT OR IGNORE INTO sink VALUES (1, ?)", (digest,))
                 if db.execute("SELECT digest FROM sink WHERE id=1").fetchone()[0] != digest:
                     raise ValueError("use a different outbox for a different receiver")
                 db.execute("DELETE FROM alerts WHERE ts < ?", (now_ms() - 7 * 86_400_000,))
+                db.execute("DELETE FROM senders WHERE lease_until <= ?", (now_ms(),))
                 db.commit()
             finally:
                 os.umask(previous_mask)
         if args.drain:
-            pending = db.execute("SELECT id FROM alerts WHERE state='pending' ORDER BY ts LIMIT 100").fetchall()
-            ok = True
-            for (key,) in pending:
-                if not send(db, key, endpoint, token):
-                    ok = False
-                    break
-            return 0 if ok else 1
+            return drain(db, endpoint, token)
         failed = False
         while line := sys.stdin.buffer.readline(MAX_LINE + 1):
             if len(line) > MAX_LINE:
@@ -174,12 +209,7 @@ def main(argv=None):
             if row["mode"] != "live" or not -2000 <= now_ms() - ts <= ALERT_TTL_MS:
                 report(alert_id=key, status="ignored_replay_or_stale")
                 continue
-            result = db.execute("INSERT OR IGNORE INTO alerts VALUES (?,?,?,'pending',?)",
-                                (key, ts, json.dumps(row), now_ms()))
-            db.commit()
-            if not result.rowcount:
-                report(alert_id=key, status="duplicate")
-            elif not send(db, key, endpoint, token):
+            if not send(db, key, endpoint, token, new_alert=row):
                 failed = True
         return 1 if failed else 0
     except (ValueError, InvalidOperation, sqlite3.Error, OSError):
