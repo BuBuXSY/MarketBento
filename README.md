@@ -64,17 +64,21 @@ python marketbento.py --replay examples/frames.jsonl --window-min 1 | python ale
 python marketbento.py --live --rest | python alertbento.py --forward --db alerts.sqlite3
 ```
 
-停止这条管线后，如有未确认项，可按同一个接收地址补送：
+如有未确认项，可在实时转发期间或停止后，使用同一个接收地址和数据库补送。
 
 ```sh
 python alertbento.py --drain --db alerts.sqlite3
 ```
+
+`--drain` 每批最多处理 100 条，持续补送到队列清空后返回 `0`。遇到发送失败（`retry_pending`）、其他进程正在发送（`in_flight`）或发送租约失效（`lease_lost`）时，返回 `1`，可稍后再试。租约按单条告警分配，有效期 30 秒。若发送进程异常中断，租约到期即可补送。
 
 - 只转发未过期的实时告警，不发回放或行情行。暂时失败可补送，事件 10 分钟后过期。接收端按 `Idempotency-Key` 去重，避免处理两次。
 - HTTPS 验证证书，不跟随跳转、不继承环境代理；`--local-test` 仅允许无令牌的本机回环 HTTP。
 - **HTTP 2xx 只证明接收服务已确认。** `event_to_ack_ms` 是从 ticker 事件到接收端确认，`queue_to_ack_ms` 是从本地入队到确认；都不代表手机已收到、系统已响铃或消息已被用户看到。
 
 ## 🧪 验证
+
+测试使用合成行情、临时数据库和本机回环地址上的模拟 webhook，不会向真实接收服务发送告警。
 
 ```sh
 python -m unittest -v
